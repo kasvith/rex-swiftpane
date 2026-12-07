@@ -1,0 +1,17 @@
+# Push a tag such as v0.1.0 to publish a release with the universal macOS binary.
+# install.sh downloads its swiftpane-macos.tar.gz.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make dist VERSION="${GITHUB_REF_NAME#v}"
+      - run: gh release create "$GITHUB_REF_NAME" dist/swiftpane-macos.tar.gz --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

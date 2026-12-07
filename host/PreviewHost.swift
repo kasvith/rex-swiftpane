@@ -169,7 +169,10 @@ final class OffscreenWindow: NSWindow {
     /// Sizes the window to the pane, below the header row, one point per terminal pixel.
     func layout() {
         var ws = winsize()
-        _ = ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws)
+        if ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) != 0 || ws.ws_col == 0 {
+            // Not in a pane (an agent running it in the background): an 800 × 592 window.
+            ws = winsize(ws_row: 38, ws_col: 100, ws_xpixel: 800, ws_ypixel: 608)
+        }
         cols = max(1, Int(ws.ws_col)); rows = max(2, Int(ws.ws_row))
         if ws.ws_xpixel > 0 && ws.ws_ypixel > 0 {
             cell = CGSize(width: Double(ws.ws_xpixel) / Double(cols), height: Double(ws.ws_ypixel) / Double(rows))

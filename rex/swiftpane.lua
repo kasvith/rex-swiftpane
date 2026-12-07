@@ -1,8 +1,11 @@
--- swiftpane for Rex: open a live SwiftUI #Preview beside the focused pane.
--- Load it from ~/.config/rex/init.lua with:  dofile("/path/to/rex-swiftpane/rex/swiftpane.lua")
+-- swiftpane for Rex: open a live SwiftUI #Preview beside the focused pane, on ctrl+cmd+p.
+-- install.sh copies this to ~/.config/rex/swiftpane.lua and loads it from init.lua with dofile.
 
-local here = debug and debug.getinfo and debug.getinfo(1, "S").source:match("^@(.*)/rex/[^/]+$")
-local swiftpane = (here or "/Users/kasun/work/rex-swiftpane") .. "/bin/swiftpane"
+-- The swiftpane built in a checkout (rex/../bin), else the installed one, else whatever is on PATH.
+local installed = os.getenv("HOME") .. "/.local/bin/swiftpane"  -- install.sh sets this line
+local here = debug and debug.getinfo and debug.getinfo(1, "S").source:match("^@(.*)/[^/]+$")
+local function exists(path) local f = path and io.open(path, "r"); if f then f:close() return path end end
+local swiftpane = exists(here and here .. "/../bin/swiftpane") or exists(installed) or "swiftpane"
 
 local function rexcli(...)
   return rex.exec{ "rex", ... }

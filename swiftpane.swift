@@ -9,6 +9,9 @@
 // (host/PreviewHost.swift) that runs live in the pane: click, drag, scroll and type into it.
 // Keys: ^N/^P next/prev #Preview · ^D light/dark · ^C quit. `--where` prints its work directory,
 // where agents find frame.png, ui.txt and the control FIFO.
+//
+// Build with `make`: it adds the version and host/PreviewHost.swift (swiftpaneVersion,
+// embeddedHostSource), so the installed binary is one file.
 import Foundation
 
 struct Failure: Error, CustomStringConvertible { let description: String }
@@ -27,7 +30,7 @@ final class XcodeMCP {
         proc.standardError = FileHandle.nullDevice  // it would draw over the preview
         try proc.run()
         _ = try request("initialize", ["protocolVersion": "2025-06-18", "capabilities": [:] as [String: Any],
-                                       "clientInfo": ["name": "swiftpane", "version": "0.1"]])
+                                       "clientInfo": ["name": "swiftpane", "version": swiftpaneVersion]])
         try send(["jsonrpc": "2.0", "method": "notifications/initialized"])
     }
 
@@ -467,8 +470,6 @@ func stopChild() {
 }
 
 func runLive(file: URL, package: URL?, index startIndex: Int, dark startDark: Bool) -> Never {
-    let hostSource = Bundle.main.executableURL!.resolvingSymlinksInPath()
-        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("host/PreviewHost.swift")
     enterScreen()
     atexit { if liveChild > 0 { kill(liveChild, SIGTERM) } }
     atexit { reportStatus("idle", "Closed") }
@@ -483,6 +484,15 @@ func runLive(file: URL, package: URL?, index startIndex: Int, dark startDark: Bo
         reportStatus("error", "\(error)")
         drawError("\(error)", title: "Can't preview \(file.lastPathComponent)", hint: "⌃C quit")
         while true { sleep(60) }
+    }
+    // A checkout builds with its own host/PreviewHost.swift, so edits to it apply on the next save.
+    // An installed binary writes out the copy it carries.
+    var hostSource = Bundle.main.executableURL!.resolvingSymlinksInPath()
+        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("host/PreviewHost.swift")
+    if !FileManager.default.fileExists(atPath: hostSource.path) {
+        hostSource = target.work.appendingPathComponent("PreviewHost.swift")
+        try? FileManager.default.createDirectory(at: target.work, withIntermediateDirectories: true)
+        try? embeddedHostSource.write(to: hostSource, atomically: true, encoding: .utf8)
     }
     var index = startIndex, dark = startDark
 
@@ -577,10 +587,19 @@ if args.first == "--self-test" {
     print("ok"); exit(0)
 }
 
+if args.first == "--version" { print("swiftpane \(swiftpaneVersion)"); exit(0) }
 let whereOnly = args.contains("--where")
 args.removeAll { $0 == "--where" }
-guard let arg = args.first else {
-    print("usage: swiftpane File.swift [--preview N] [--dark] [--where]"); exit(2)
+guard let arg = args.first, !arg.hasPrefix("-") else {
+    print("""
+    usage: swiftpane File.swift [--preview N] [--dark] [--where]
+           swiftpane --version
+
+    Shows the file's SwiftUI #Preview in this terminal pane and redraws it on every save.
+    In a Swift package, or a file with no project, the preview is live: click, type and scroll in it.
+    In an Xcode project, Xcode renders it (iOS too). --where prints the live preview's work folder.
+    """)
+    exit(["--help", "-h"].contains(args.first ?? "") ? 0 : 2)
 }
 let file = URL(fileURLWithPath: arg).standardizedFileURL
 
