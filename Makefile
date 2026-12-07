@@ -27,7 +27,7 @@ dist: bin/swiftpane
 	dist/swiftpane/swiftpane --self-test
 	cp -R skills/swiftpane dist/swiftpane/skills/
 	cp rex/swiftpane.lua dist/swiftpane/rex/
-	cp README.md dist/swiftpane/
+	cp README.md LICENSE dist/swiftpane/
 	COPYFILE_DISABLE=1 tar -czf dist/swiftpane-macos.tar.gz -C dist swiftpane
 
 install: dist

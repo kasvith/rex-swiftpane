@@ -96,3 +96,7 @@ In this repo, agents find the skill through `.claude/skills` and `.agents/skills
 
 To publish a release, push a tag such as `v0.1.0`. `.github/workflows/release.yml` builds the
 archive and attaches it to a GitHub release, where `install.sh` downloads it.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

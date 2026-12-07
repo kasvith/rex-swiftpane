@@ -10,7 +10,7 @@ jobs:
   release:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: make dist VERSION="${GITHUB_REF_NAME#v}"
       - run: gh release create "$GITHUB_REF_NAME" dist/swiftpane-macos.tar.gz --title "$GITHUB_REF_NAME" --generate-notes
         env:

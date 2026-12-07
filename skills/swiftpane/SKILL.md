@@ -1,6 +1,7 @@
 ---
 name: swiftpane
 description: Preview SwiftUI views while designing or changing them, see how they look, and click through them. Runs a file's #Preview live on macOS (Swift packages and single files, no Xcode project needed) or renders it through Xcode (Xcode projects, iOS included), next to the conversation in a Rex terminal pane or in the background. Use when editing SwiftUI views, or when asked to preview, design, check, screenshot or click through a SwiftUI view.
+license: MIT
 compatibility: macOS 14 or later with Xcode or the Swift toolchain, and the swiftpane command (github.com/kasvith/rex-swiftpane). Shows the preview in a Rex pane when run in Rex; works without Rex in the background.
 metadata:
   homepage: https://github.com/kasvith/rex-swiftpane
