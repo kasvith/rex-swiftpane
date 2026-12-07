@@ -30,6 +30,11 @@ reads `frame.png` and `ui.txt` (the accessibility tree) in the `--where` directo
   headless mode (`sudo xcrun mcp-server enable`). Each rebuild of swiftpane needs approving
   in Xcode again.
 
+The preview floats on the pane at its real size, with the terminal's background around it, and
+swiftpane reports building, live and failed to Rex through the Program Status Protocol (OSC 7501).
+Rex fades panes without focus, including this one: set Settings › Interface › Inactive Panes ›
+Content opacity to 100% to keep the preview at full color.
+
 Known limits of live mode:
 
 - Previews can't use `private` or `fileprivate` symbols of their file.

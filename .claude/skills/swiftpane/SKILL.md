@@ -22,8 +22,9 @@ rex split -b "$REX_BLOCK" --split=right --ratio 40 --focus=false --label preview
   /Users/kasun/work/rex-swiftpane/bin/swiftpane path/to/View.swift   # [--preview N] [--dark]
 ```
 
-`rex capture -b <pane> --trim | head -1` reads the header, which says whether the preview
-rendered. When it failed, the rest of the capture is the compiler error.
+`rex block call -b <pane> program_status` says what swiftpane is doing: `working` while it builds,
+`idle` once the preview is live, `error` with the reason when the build fails. The capture
+(`rex capture -b <pane> --trim`) shows the compiler errors, each under its `File.swift:line:col`.
 
 ## Live previews: see and drive them
 
@@ -32,7 +33,7 @@ rendered. When it failed, the rest of the capture is the compiler error.
 - `frame.png`: the current frame, at 2× pixels.
 - `ui.txt`: the accessibility tree, one element per line, such as
   `Button "+" x=348 y=172 w=32 h=24`. Coordinates are points from the preview's top-left.
-- `state.json`: the current preview index, all preview names, dark mode, and size.
+- `state.json`: the current preview index, all preview names, dark mode, and the preview's own size.
 - `control`: a FIFO. Write one command per line, for example
   `echo "click 364 184" > "$dir/control"`:
   - `click X Y`

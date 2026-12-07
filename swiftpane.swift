@@ -130,13 +130,28 @@ func key() -> Character? {
 
 func termSize() -> winsize { var w = winsize(); _ = ioctl(STDOUT_FILENO, TIOCGWINSZ, &w); return w }
 
-func headerLine(_ text: String, cols: Int, error: Bool = false) -> String {
-    let t = String(text.prefix(cols))
-    return "\u{1b}[1;1H\u{1b}[\(error ? "41;97" : "7")m" + t + String(repeating: " ", count: max(0, cols - t.count)) + "\u{1b}[0m"
+/// The top row: `left` from column 3 in the pane's own colors, `right` dimmed and flush right (dropped
+/// when there's no room). Autowrap is off while drawing, so a long row is cut at the edge.
+/// host/PreviewHost.swift draws the same row.
+func headerRow(_ left: String, _ right: String, cols: Int) -> String {
+    func width(_ s: String) -> Int { s.replacingOccurrences(of: "\u{1b}\\[[0-9;]*m", with: "", options: .regularExpression).count }
+    let gap = cols - 4 - width(left) - width(right)
+    let line = gap > 0 ? left + String(repeating: " ", count: gap) + "\u{1b}[0;2m" + right : left
+    return "\u{1b}[?7l\u{1b}[1;1H\u{1b}[0m\u{1b}[2K\u{1b}[1;3H" + line + "\u{1b}[0m\u{1b}[?7h"
 }
 
-/// Clears the pane and draws the PNG under a one-line header, scaled to fit and centered.
-func draw(png: Data, header: String) {
+func bold(_ s: String) -> String { "\u{1b}[1m" + s + "\u{1b}[22m" }
+let working = "\u{1b}[33m●\u{1b}[39m ", failed = "\u{1b}[31m✕\u{1b}[39m "
+
+/// Tells Rex what swiftpane is doing, with the Program Status Protocol (OSC 7501): Rex shows a
+/// spinner while it builds and marks the session when a build fails.
+func reportStatus(_ state: String, _ message: String) {
+    let line = String(message.split(separator: "\n").first ?? "").filter { !$0.isASCII || $0.asciiValue! >= 32 }.prefix(400)
+    put("\u{1b}]7501;state=\(state):app=swiftpane:msg=\(Data(line.utf8).base64EncodedString())\u{1b}\\")
+}
+
+/// Clears the pane and draws the PNG under the header row, scaled to fit and centered.
+func draw(png: Data, left: String, right: String) {
     let ws = termSize()
     let cols = Int(ws.ws_col), rows = Int(ws.ws_row) - 1
     // Pixel size of one cell; guess 8x16 if the terminal doesn't report pixels.
@@ -147,7 +162,7 @@ func draw(png: Data, header: String) {
     let scale = min(Double(cols) * cw / w, Double(rows) * ch / h)
     let c = max(1, Int(w * scale / cw)), r = max(1, Int(h * scale / ch))
 
-    var out = "\u{1b}_Ga=d,q=2\u{1b}\\\u{1b}[2J" + headerLine(header, cols: cols) + "\u{1b}[2;\((cols - c) / 2 + 1)H"
+    var out = "\u{1b}_Ga=d,q=2\u{1b}\\\u{1b}[2J" + headerRow(left, right, cols: cols) + "\u{1b}[2;\((cols - c) / 2 + 1)H"
     // Kitty graphics protocol: send the PNG base64-encoded in 4096-byte chunks (q=2: no replies).
     let b64 = Array(png.base64EncodedString().utf8)
     for start in stride(from: 0, to: b64.count, by: 4096) {
@@ -173,17 +188,27 @@ func readableError(_ raw: String) -> String {
     return errors.isEmpty ? text : errors.joined(separator: "\n")
 }
 
-/// Shows the message under the header, wrapped and cut to fit so the header never scrolls away.
-func drawError(_ message: String, header: String) {
+/// Shows a failure: a red title, then the message wrapped to fit under it. A compiler error reads
+/// as its place in bold (file name, line, column) with the message on the line below.
+func drawError(_ message: String, title: String, hint: String) {
     let ws = termSize()
-    let cols = max(1, Int(ws.ws_col)), room = max(1, Int(ws.ws_row) - 2)
+    let cols = max(1, Int(ws.ws_col)), width = max(10, cols - 4), room = max(1, Int(ws.ws_row) - 2)
     var rows: [String] = []
-    for line in message.split(separator: "\n", omittingEmptySubsequences: false) {
-        var rest = Substring(line)
-        repeat { rows.append(String(rest.prefix(cols))); rest = rest.dropFirst(cols) } while !rest.isEmpty
+    func wrap(_ text: Substring, indent: String = "") {
+        var rest = text
+        repeat { rows.append(indent + rest.prefix(width - indent.count)); rest = rest.dropFirst(width - indent.count) } while !rest.isEmpty
     }
-    put("\u{1b}_Ga=d,q=2\u{1b}\\\u{1b}[2J" + headerLine(header, cols: cols, error: true) + "\u{1b}[3;1H"
-        + rows.prefix(room).joined(separator: "\r\n"))
+    for line in message.split(separator: "\n", omittingEmptySubsequences: false) {
+        if let m = line.firstMatch(of: #/^(.+?):(\d+):(\d+): error: (.*)$/#) {
+            rows.append(bold("\(URL(fileURLWithPath: String(m.1)).lastPathComponent):\(m.2):\(m.3)"))
+            wrap(m.4, indent: "  ")
+            rows.append("")
+        } else {
+            wrap(line)
+        }
+    }
+    put("\u{1b}_Ga=d,q=2\u{1b}\\\u{1b}[2J" + headerRow(failed + bold(title), hint, cols: cols)
+        + rows.prefix(room).enumerated().map { "\u{1b}[\($0 + 3);3H" + $1 }.joined())
 }
 
 // MARK: - Live mode: macOS SwiftUI from a SwiftPM package or a loose file, no Xcode project
@@ -446,12 +471,17 @@ func runLive(file: URL, package: URL?, index startIndex: Int, dark startDark: Bo
         .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("host/PreviewHost.swift")
     enterScreen()
     atexit { if liveChild > 0 { kill(liveChild, SIGTERM) } }
-    func status(_ s: String) { put(headerLine(s, cols: Int(termSize().ws_col))) }
-    status("swiftpane · \(file.lastPathComponent) · building…")
+    atexit { reportStatus("idle", "Closed") }
+    func building(_ what: String) {
+        reportStatus("working", "Building \(file.lastPathComponent)")
+        put(headerRow(bold(file.lastPathComponent), working + what, cols: Int(termSize().ws_col)))
+    }
+    building("Building")
 
     let target: LiveTarget
     do { target = try liveTarget(for: file, package: package) } catch {
-        drawError("\(error)", header: "swiftpane · can't start")
+        reportStatus("error", "\(error)")
+        drawError("\(error)", title: "Can't preview \(file.lastPathComponent)", hint: "⌃C quit")
         while true { sleep(60) }
     }
     var index = startIndex, dark = startDark
@@ -473,9 +503,12 @@ func runLive(file: URL, package: URL?, index startIndex: Int, dark startDark: Bo
             env["SWIFTPANE_DARK"] = dark ? "1" : "0"
             env["SWIFTPANE_BUILD_SECONDS"] = String(format: "%.1f", Date().timeIntervalSince(started))
             liveChild = try spawn(host.path, env: env, log: target.work.appendingPathComponent("host.log").path)
+            reportStatus("idle", "Live, built in \(env["SWIFTPANE_BUILD_SECONDS"]!)s")
         } catch {
             stopChild()
-            drawError(readableError("\(error)"), header: "\(file.lastPathComponent) · build failed · fix and save · ^C quit")
+            let message = readableError("\(error)")
+            reportStatus("error", "Build failed: " + message)
+            drawError(message, title: "Build failed", hint: "Fix it and save to rebuild     ⌃C quit")
         }
     }
 
@@ -487,14 +520,18 @@ func runLive(file: URL, package: URL?, index startIndex: Int, dark startDark: Bo
         let now = sourceStamp(target, file: file)
         if now != stamp {
             stamp = now
-            status("\(file.lastPathComponent) · rebuilding…")
+            // The preview stays usable during the build and shows that it's rebuilding.
+            let control = open(target.work.appendingPathComponent("control").path, O_WRONLY | O_NONBLOCK)
+            if liveChild > 0, control >= 0 { _ = write(control, "building\n", 9) } else { building("Rebuilding") }
+            if control >= 0 { close(control) }
+            reportStatus("working", "Building \(file.lastPathComponent)")
             restart()
         } else if liveChild > 0, waitpid(liveChild, &exitStatus, WNOHANG) == liveChild {
             liveChild = 0
             let log = (try? String(contentsOf: target.work.appendingPathComponent("host.log"), encoding: .utf8)) ?? ""
             let how = exitStatus & 0x7f == 0 ? "exited with status \(exitStatus >> 8)" : "crashed (signal \(exitStatus & 0x7f))"
-            drawError("The preview \(how).\n\n" + log.suffix(2000),
-                      header: "\(file.lastPathComponent) · preview stopped · fix and save · ^C quit")
+            reportStatus("error", "The preview \(how)")
+            drawError(String(log.suffix(2000)), title: "The preview \(how)", hint: "Save to restart     ⌃C quit")
         }
     }
 }
@@ -561,7 +598,7 @@ if whereOnly { print("swiftpane: \(file.lastPathComponent) renders through Xcode
 
 enterScreen()
 let cols = Int(termSize().ws_col)
-put(headerLine("swiftpane · opening \(project.lastPathComponent)… (approve swiftpane if Xcode asks)", cols: cols))
+put(headerRow(bold("Opening \(project.lastPathComponent) in Xcode"), "Approve swiftpane if Xcode asks", cols: cols))
 
 let xcode: XcodeMCP, workspace: String, source: String
 do {
@@ -574,18 +611,19 @@ do {
     }
     source = p
 } catch {
-    drawError("\(error)\n\npress any key", header: "swiftpane · can't start")
+    drawError("\(error)", title: "Can't preview \(file.lastPathComponent)", hint: "Press any key to quit")
     while key() == nil { usleep(100_000) }
     exit(1)
 }
 
-var image: Data?, header = ""
+var image: Data?, header = (left: "", right: [String]())
 
 func render() {
     let count = previewCount(in: file)
     index = (index % count + count) % count
     let cols = Int(termSize().ws_col)
-    put(headerLine("rendering \(file.lastPathComponent) #\(index + 1)/\(count)…", cols: cols))
+    put(headerRow(bold(file.lastPathComponent), working + "Rendering preview \(index + 1) of \(count)", cols: cols))
+    reportStatus("working", "Rendering \(file.lastPathComponent)")
     let started = Date()
     var call: [String: Any] = ["sourceFilePath": source, "workspaceIdentifier": workspace,
                                "previewDefinitionIndexInFile": index, "timeout": 300]
@@ -599,14 +637,17 @@ func render() {
         }
         let dest = r["renderedDestination"] as? [String: Any] ?? [:]
         let device = [dest["deviceModelName"], dest["platformName"], dest["systemVersion"]].compactMap { $0 as? String }.joined(separator: " ")
-        header = [r["displayName"] as? String ?? file.lastPathComponent, "#\(index + 1)/\(count)", device,
-                  dark ? "dark" : "light", String(format: "%.1fs", Date().timeIntervalSince(started)),
-                  problems.first.map { "⚠ " + $0 }, "n/p d r q"].compactMap { $0 }.joined(separator: " · ")
+        let name = r["displayName"] as? String ?? file.lastPathComponent
+        header = (bold(name) + "   \u{1b}[2m\(device)\u{1b}[22m" + (problems.first.map { "   \u{1b}[33m⚠ \($0)\u{1b}[39m" } ?? ""),
+                  (count > 1 ? ["n p preview"] : []) + ["d \(dark ? "light" : "dark")", "r render", "q quit"])
         image = png
-        draw(png: png, header: header)
+        draw(png: png, left: header.left, right: header.right.joined(separator: "     "))
+        reportStatus("idle", "Rendered \(name) in " + String(format: "%.1fs", Date().timeIntervalSince(started)))
     } catch {
         image = nil
-        drawError(readableError("\(error)"), header: "\(file.lastPathComponent) #\(index + 1) · render failed · r retry · q quit")
+        let message = readableError("\(error)")
+        reportStatus("error", "Render failed: " + message)
+        drawError(message, title: "Couldn't render preview \(index + 1)", hint: "Fix it and save, or r to retry     q quit")
     }
 }
 
@@ -627,7 +668,7 @@ while true {
     }
     let now = modified(), ws = termSize()
     if now != seen { seen = now; render() }
-    else if (ws.ws_col, ws.ws_row) != size, let png = image { draw(png: png, header: header) }
+    else if (ws.ws_col, ws.ws_row) != size, let png = image { draw(png: png, left: header.left, right: header.right.joined(separator: "     ")) }
     size = (ws.ws_col, ws.ws_row)
     usleep(200_000)
 }

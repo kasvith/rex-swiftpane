@@ -24,6 +24,24 @@ func swiftpaneMain(_ argc: Int32, _ argv: UnsafeMutablePointer<UnsafeMutablePoin
     return 0
 }
 
+/// The preview as a window floating on the pane, with the terminal's own background around it.
+/// A view with a fixed size keeps it; a flexible one fills the pane, inset to line up with the header text.
+struct Stage: View {
+    let preview: AnyView
+    let inset: CGFloat
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        preview
+            .background(Color(nsColor: .windowBackgroundColor))
+            .onGeometryChange(for: CGSize.self, of: \.size) { Host.shared.content = $0; Host.shared.saveState() }
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
+            .padding(inset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 /// Never really frontmost (that would steal focus from the terminal), but drawn as if it were:
 /// otherwise accent colors, prominent buttons and focus rings render in their inactive grey.
 final class OffscreenWindow: NSWindow {
@@ -46,6 +64,8 @@ final class OffscreenWindow: NSWindow {
     var pressed: NSEvent.EventType?, lastClick = (time: 0.0, point: CGPoint.zero, count: 0)
     var input = [UInt8]()
     var hotUntil = Date.distantFuture  // capture at full rate until the first frames settle
+    var content = CGSize.zero          // the preview's own size, without the stage around it
+    var building = false               // swiftpane is rebuilding after a save
     var sources: [DispatchSourceProtocol] = []
 
     func start() {
@@ -53,7 +73,9 @@ final class OffscreenWindow: NSWindow {
         // What assistive apps set: SwiftUI only builds its accessibility tree (for ui.txt) once it's on.
         NSApplication.shared.perform(Selector(("accessibilitySetValue:forAttribute:")), with: true, with: "AXEnhancedUserInterface")
         window.isReleasedWhenClosed = false
-        window.backgroundColor = .windowBackgroundColor
+        window.backgroundColor = .clear  // the stage leaves the pane's background showing
+        window.isOpaque = false
+        window.hasShadow = false
         tcflush(STDIN_FILENO, TCIFLUSH)  // drop clicks that arrived while we were being rebuilt
         var t = termios()
         tcgetattr(STDIN_FILENO, &t)
@@ -85,18 +107,15 @@ final class OffscreenWindow: NSWindow {
     // MARK: Preview window
 
     func show() {
-        guard !swiftpanePreviews.isEmpty else { return header("no #Preview found") }
+        guard !swiftpanePreviews.isEmpty else { return put(headerRow("\u{1b}[1mNo #Preview in this file", "", cols: cols)) }
         index = (index % swiftpanePreviews.count + swiftpanePreviews.count) % swiftpanePreviews.count
-        let root = ZStack {
-            Color(nsColor: .windowBackgroundColor).ignoresSafeArea()
-            swiftpanePreviews[index].make()
-        }
-        .environment(\.controlActiveState, .key)
+        layout()  // first: the stage's inset follows the cell size
+        let root = Stage(preview: swiftpanePreviews[index].make(), inset: 2 * cell.width)
+            .environment(\.controlActiveState, .key)
         let hostingView = NSHostingView(rootView: root)
         hostingView.sizingOptions = []  // the pane sets the size; otherwise the window shrinks to fit the content
         window.contentView = hostingView
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        layout()
         window.orderFrontRegardless()
         window.makeKey()
         saveState()
@@ -175,22 +194,21 @@ final class OffscreenWindow: NSWindow {
             out += "\u{1b}_G\(head)m=\(more);" + String(decoding: b64[start..<min(start + 4096, b64.count)], as: UTF8.self) + "\u{1b}\\"
         }
         out += "\u{1b}_Ga=d,d=I,i=\(old),q=2\u{1b}\\"
-        put(out)
-        let p = swiftpanePreviews.isEmpty ? nil : swiftpanePreviews[index]
-        header([p?.name ?? "", "#\(index + 1)/\(swiftpanePreviews.count)",
-                "\(Int(hosting.bounds.width))×\(Int(hosting.bounds.height))", dark ? "dark" : "light",
-                "live, built in \(ProcessInfo.processInfo.environment["SWIFTPANE_BUILD_SECONDS"] ?? "?")s",
-                "^N/^P preview ^D dark ^C quit"].joined(separator: " · "))
+        put(out + header())
     }
 
-    func header(_ text: String) {
-        let t = String(text.prefix(cols))
-        put("\u{1b}[1;1H\u{1b}[7m" + t + String(repeating: " ", count: max(0, cols - t.count)) + "\u{1b}[0m")
+    /// The previews as tabs, the current one bold; then its size and the keys, or the rebuild.
+    func header() -> String {
+        let tabs = swiftpanePreviews.enumerated()
+            .map { i, p in (i == index ? "\u{1b}[1m" : "\u{1b}[2m") + p.name + "\u{1b}[22m" }.joined(separator: "   ")
+        if building { return headerRow(tabs, "\u{1b}[22;33m●\u{1b}[39m Rebuilding", cols: cols) }
+        let keys = (swiftpanePreviews.count > 1 ? ["⌃N ⌃P preview"] : []) + ["⌃D \(dark ? "light" : "dark")"]
+        return headerRow(tabs, (["\(Int(content.width)) × \(Int(content.height))"] + keys).joined(separator: "     "), cols: cols)
     }
 
     func saveState() {
         let state: [String: Any] = ["preview": index, "previews": swiftpanePreviews.map(\.name), "dark": dark,
-                                    "size": [hosting.bounds.width, hosting.bounds.height]]
+                                    "size": [content.width, content.height]]
         try? JSONSerialization.data(withJSONObject: state, options: .prettyPrinted)
             .write(to: dir.appendingPathComponent("state.json"))
     }
@@ -401,6 +419,7 @@ final class OffscreenWindow: NSWindow {
             default: break
             }
         case "preview" where n.count >= 1: index = Int(n[0]); show()
+        case "building": building = true; put(header())  // from swiftpane, which replaces this process when the build is done
         case "dark": dark = rest != "off"; applyAppearance()
         default: return
         }
@@ -419,3 +438,12 @@ final class OffscreenWindow: NSWindow {
 }
 
 func put(_ s: String) { FileHandle.standardOutput.write(Data(s.utf8)) }
+
+/// The top row: `left` from column 3 in the pane's own colors, `right` dimmed and flush right (dropped
+/// when there's no room). Autowrap is off while drawing, so a long row is cut at the edge.
+func headerRow(_ left: String, _ right: String, cols: Int) -> String {
+    func width(_ s: String) -> Int { s.replacingOccurrences(of: "\u{1b}\\[[0-9;]*m", with: "", options: .regularExpression).count }
+    let gap = cols - 4 - width(left) - width(right)
+    let line = gap > 0 ? left + String(repeating: " ", count: gap) + "\u{1b}[0;2m" + right : left
+    return "\u{1b}[?7l\u{1b}[1;1H\u{1b}[0m\u{1b}[2K\u{1b}[1;3H" + line + "\u{1b}[0m\u{1b}[?7h"
+}
