@@ -25,13 +25,14 @@ func swiftpaneMain(_ argc: Int32, _ argv: UnsafeMutablePointer<UnsafeMutablePoin
 }
 
 /// The preview as a window floating on the pane, with the terminal's own background around it.
-/// A view with a fixed size keeps it; a flexible one fills the pane, inset to line up with the header text.
 struct Stage: View {
     let preview: AnyView
     let inset: CGFloat
+    let window: WindowSize
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         preview
+            .frame(width: window.width, height: window.height)
             .background(Color(nsColor: .windowBackgroundColor))
             .onGeometryChange(for: CGSize.self, of: \.size) { Host.shared.content = $0; Host.shared.saveState() }
             .clipShape(shape)
@@ -39,6 +40,32 @@ struct Stage: View {
             .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
             .padding(inset)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// The size the preview's window opens at, the way a Mac app sizes its first window: the view's
+/// ideal size, at least 320 × 240 along a side that stretches, and never bigger than the pane.
+/// A view with no ideal size (a split view) fills the pane; one with a fixed size keeps it.
+@Observable final class WindowSize {
+    var width: CGFloat?  // nil: the view's own size along that side
+    var height: CGFloat?
+    @ObservationIgnored var ideal = CGSize.zero
+    @ObservationIgnored var stretches = (width: false, height: false)
+
+    @MainActor func measure(_ preview: AnyView, room: CGSize) {
+        let probe = NSHostingController(rootView: preview)
+        ideal = probe.view.intrinsicContentSize
+        let offered = probe.sizeThatFits(in: room)
+        stretches = (offered.width >= room.width - 1, offered.height >= room.height - 1)
+        fit(room)
+    }
+
+    func fit(_ room: CGSize) {
+        func side(_ ideal: CGFloat, _ stretches: Bool, _ room: CGFloat, _ least: CGFloat) -> CGFloat? {
+            ideal <= 0 ? room : stretches ? min(room, max(ideal, least)) : nil
+        }
+        width = side(ideal.width, stretches.width, room.width, 320)
+        height = side(ideal.height, stretches.height, room.height, 240)
     }
 }
 
@@ -66,6 +93,9 @@ final class OffscreenWindow: NSWindow {
     var hotUntil = Date.distantFuture  // capture at full rate until the first frames settle
     var content = CGSize.zero          // the preview's own size, without the stage around it
     var building = false               // swiftpane is rebuilding after a save
+    let windowSize = WindowSize()
+    var inset: CGFloat { 2 * cell.width }  // lines the window's edges up with the header text
+    var room: CGSize { CGSize(width: hosting.bounds.width - 2 * inset, height: hosting.bounds.height - 2 * inset) }
     var sources: [DispatchSourceProtocol] = []
 
     func start() {
@@ -85,11 +115,17 @@ final class OffscreenWindow: NSWindow {
         atexit { put("\u{1b}[?1002l\u{1b}[?1006l\u{1b}[?1016l") }
         for sig in [SIGINT, SIGTERM, SIGHUP] { signal(sig) { _ in exit(0) } }
 
+        put("\u{1b}[2J")  // clear the build messages: text would show through the canvas
         listen(fd: STDIN_FILENO) { self.terminalInput($0) }
         openControlFIFO()
         let resize = DispatchSource.makeSignalSource(signal: SIGWINCH, queue: .main)
         signal(SIGWINCH, SIG_IGN)
-        resize.setEventHandler { MainActor.assumeIsolated { self.layout(); self.redraw(force: true) } }
+        resize.setEventHandler {
+            MainActor.assumeIsolated {
+                put("\u{1b}[2J")  // text left on screen would show through the canvas
+                self.layout(); self.windowSize.fit(self.room); self.redraw(force: true)
+            }
+        }
         resize.resume(); sources.append(resize)
 
         show()
@@ -110,11 +146,12 @@ final class OffscreenWindow: NSWindow {
         guard !swiftpanePreviews.isEmpty else { return put(headerRow("\u{1b}[1mNo #Preview in this file", "", cols: cols)) }
         index = (index % swiftpanePreviews.count + swiftpanePreviews.count) % swiftpanePreviews.count
         layout()  // first: the stage's inset follows the cell size
-        let root = Stage(preview: swiftpanePreviews[index].make(), inset: 2 * cell.width)
-            .environment(\.controlActiveState, .key)
-        let hostingView = NSHostingView(rootView: root)
+        let hostingView = NSHostingView(rootView: AnyView(EmptyView()))
         hostingView.sizingOptions = []  // the pane sets the size; otherwise the window shrinks to fit the content
         window.contentView = hostingView
+        windowSize.measure(swiftpanePreviews[index].make(), room: room)
+        hostingView.rootView = AnyView(Stage(preview: swiftpanePreviews[index].make(), inset: inset, window: windowSize)
+            .environment(\.controlActiveState, .key))
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.orderFrontRegardless()
         window.makeKey()
